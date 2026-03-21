@@ -12,7 +12,7 @@ Decomposition techniques compared:
 
 ## Report_2
 
-### This project focuses on evaluating and comparing the predictive accuracy of various time series forecasting models using the euretail dataset.
+### This project focuses on evaluating and comparing the predictive accuracy of various time series forecasting models (euretail dataset).
 
 Forecasting methodologies compared:
 

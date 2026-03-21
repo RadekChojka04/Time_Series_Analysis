@@ -1,0 +1,596 @@
+---
+title: "Sprawozdanie 1"
+author: "Radosław Chojka"
+date: "`r Sys.Date()`"
+header-includes:
+   - \usepackage{longtable}
+   - \usepackage{booktabs}
+   - \usepackage{graphicx}
+   - \usepackage{float}
+   - \usepackage{polyglossia}
+   - \setdefaultlanguage{polish}
+   - \renewcommand{\contentsname}{Spis treści}
+   - \usepackage{placeins}
+   - \renewcommand{\arraystretch}{1.1}
+   - \usepackage{xcolor}
+output: 
+  bookdown::pdf_document2:
+    toc: true
+    fig_caption: yes
+    fig_width: 9 
+    fig_height: 8
+    number_sections: true
+    latex_engine: xelatex
+    keep_tex: true
+    dev: "cairo_pdf"
+fontsize: 12pt 
+lang: "pl"
+subtitle: Analiza Szeregów Czasowych
+---
+
+```{r setup, include=FALSE, cache = TRUE, warning = FALSE, message=FALSE, echo= FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+knitr::opts_chunk$set(warning = FALSE, message = FALSE) 
+knitr::opts_chunk$set(fig.pos = "H", out.extra = "", fig.align = "center")
+knitr::opts_chunk$set(dev = "CairoPDF") 
+library(arules)
+library(dplyr)
+library(knitr)
+library(ipred)
+library(forecast)
+library(fpp2)
+library(ggplot2)
+
+options(encoding = "UTF-8")
+```
+
+\newpage 
+
+
+# Wprowadzenie
+
+Analizujemy szereg czasowy `a10` pochodzący z pakietu `fpp2`. Dane te przedstawiają miesięczną sprzedaż leków przeciwcukrzycowych (*anti-diabetic drugs*) refundowanych w ramach australijskiego programu *Pharmaceutical Benefits Scheme (PBS)*. Zakres czasowy obserwacji obejmuje okres od lipca 1991 do czerwca 2008, co daje 204 obserwacje o częstotliwości miesięcznej.
+
+# Graficzna analiza podstawowych własności szeregu czasowego
+
+```{r, echo=TRUE, warning = FALSE, message=FALSE}
+library(forecast)
+library(fpp2)
+library(ggplot2)
+
+data("a10")
+dane<- a10
+```
+
+```{r, echo = FALSE, fig.height=6}
+
+autoplot(dane, main = "Wykres miesięcznej sprzedaży leków przeciwcukrzycowych")
+
+```
+
+
+```{r, echo=FALSE, fig.height=6}
+par(mfrow = c(2,1))
+boxplot(dane ~ cycle(dane), names=month.name, las=2, xlab="", main=" Wykres pudełkowy")
+
+Acf(dane, lag.max = 48, main = "Wykres funkcji autokorelacji (ACF)")
+
+```
+
+
+```{r, echo=FALSE, fig.height=6}
+
+lag.plot(dane, lags=12, main = " Wykres rozrzutu dla opóznienia h=1,2,...,12")
+```
+
+
+```{r, echo=FALSE, fig.height=6, warning=FALSE}
+
+ggseasonplot(dane) +
+  labs(title = " Wykres sezonowy")+
+  geom_line(size = 1.2)
+
+```
+
+**Wnioski wstępne:**
+
+* Obecny trend rosnący oraz sezonowość o okresie 12
+* ACF nie jest białym szumem (za dużo wartości poza przedziałem ufności)
+* Brak obserwacji odstających (zarówno na podstawowym wykresie szeregu oraz na wykresie pudełkowym)
+* Największa korelacja dla opóźnienia 12 (na podstawie wykresu rozrzutu)
+* Widoczna niejednorodność wariancji (na podstawowym wykresie widać, że wariancja zdecydowanie rośnie w czasie)
+
+# Porównanie wybranych metod dekompozycji szeregu czasowego
+
+## Dekompozycje na podstawie ruchomej średniej
+
+**Dekompozycja addytywna**
+
+```{r, warning = FALSE, echo=TRUE}
+dekomp.add <- decompose(dane, type="additive")
+
+dekomp.add.trend <- dekomp.add$trend
+dekomp.add.sezonowosc <- dekomp.add$seasonal
+dekomp.add.reszty <-dekomp.add$random
+```
+
+
+```{r, warning = FALSE, echo=FALSE, fig.height= 5}
+autoplot(dekomp.add, main = "Dekompozycja addytywna - wykres składowych")
+
+ggtsdisplay(dekomp.add.reszty, main = "Dekompozycja addytywna - wykres reszt losowych i ich ACF" )
+```
+
+\newpage
+
+**Dekompozycja multiplikatywna**
+
+```{r, warning = FALSE, echo=TRUE}
+dekomp.mul <- decompose(x=dane, type="multiplicative")
+
+dekomp.mul.trend <- dekomp.mul$trend
+dekomp.mul.sezonowosc <- dekomp.mul$seasonal
+dekomp.mul.reszty <-dekomp.mul$random
+```
+
+
+```{r, warning = FALSE, echo=FALSE, fig.height= 5}
+autoplot(dekomp.mul, main = "Dekompozycja multiplikatywna - wykres składowych")
+
+ggtsdisplay(dekomp.mul.reszty, main = "Dekompozycja multiplikatywna - wykres reszt losowych i ich ACF" )
+
+```
+
+\newpage
+
+**Wnioski dla losowych reszt (obydwa przypadki):**
+
+* Widoczne pozostałości sezonowości
+* ACF zanika powoli i okresowo o okresie 12
+* Widoczne wzorce sezonowe (wzrosty latem, spadki zimą)
+* Reszty nie są białym szumem (za dużo wartości poza przedziałem ufności)
+* Brak jednorodności wariancji (wyraźnie wieksza na początku i końcu niż w środku
+badanego okresu), więc nie ma stacjonarności
+
+**Dopasowanie modelu addytywnego i multiplikatywnego**
+
+```{r}
+fit.dekomp.add <- dekomp.add.trend + dekomp.add.sezonowosc
+fit.dekomp.mul <- dekomp.mul.trend * dekomp.mul.sezonowosc
+```
+
+```{r, echo=FALSE}
+autoplot(cbind(dane, fit.dekomp.mul, fit.dekomp.add), lwd=1, main ="Dopasowanie addytywne i multiplikatywne do oryginalnych danych", ylab="")
+```
+
+**Wniosek:** Lepiej dopasowany jest model multiplikatywny (jest bliższy danym), 
+udaje mu się, w przeciwieństwie do modelu addytywnego, wychwycić multiplikatywność sezonowości.
+
+
+
+## Dekompozycje na podstawie modelu regresji
+
+**Trend liniowy**
+
+```{r}
+tslm0 <- tslm(dane ~ trend)
+s0<- summary(tslm0)
+```
+
+
+```{r, echo=FALSE}
+ggtsdisplay(residuals(tslm0), main = "Dekompozycja na podstawie modelu regresji - trend liniowy")
+```
+
+**Wnioski:**
+
+* Testy istotności potwierdzają istotność współczynników Intercept oraz trend
+* Jakość dopasowania mierzona $R^2$ wynosi około `r round(s0$adj.r.squared*100, 2)` %
+
+\newpage
+
+**Trend liniowy + sezonowość**
+
+```{r}
+tslm1 <- tslm(dane ~ trend + season)
+s1<- summary(tslm1)
+```
+
+
+```{r, echo=FALSE}
+ggtsdisplay(residuals(tslm1), main = "Dekompozycja na podstawie modelu regresji - trend liniowy + sezonowość")
+```
+
+**Wnioski:**
+
+* Testy istotności potwierdzają istotność współczynników 
+Intercept oraz trend oraz niektórych sezonowości
+* Jakość dopasowania mierzona $R^2$ wynosi około `r round(s1$adj.r.squared*100, 2)` % i znacznie wzrosła
+
+\newpage
+
+**Trend kwadratowy + sezonowość**
+
+```{r}
+tslm2 <- tslm(dane ~ season + trend + I(trend^2))
+s2<- summary(tslm2)
+```
+
+
+```{r, echo=FALSE}
+ggtsdisplay(residuals(tslm2), main = "Dekompozycja na podstawie modelu regresji - trend kwadratowy + sezonowość")
+```
+
+
+**Wnioski:**
+
+* Jakość dopasowania mierzona $R^2$ wzrosła do około `r round(s2$adj.r.squared*100, 2)` %
+* Testy istotności potwierdzają istotność współczynników 
+Intercept oraz trend oraz niektórych sezonowości
+
+\newpage
+
+**Trend sześcienny + sezonowość**
+
+```{r}
+tslm3 <- tslm(dane ~ season + poly(trend, degree=3))
+s3<-summary(tslm3)
+```
+
+
+```{r, echo=FALSE}
+ggtsdisplay(residuals(tslm3), main = "Dekompozycja na podstawie modelu regresji - trend sześcienny + sezonowość")
+```
+
+**Wnioski:**
+
+* Współczynnik determinacji $R^2$ wynosi około `r round(s3$adj.r.squared*100, 2)` %
+* Model kwadratowy jest wystarczający, ponieważ różnica między jego współczynnikiem $R^2$ a sześciennym jest minimalna i nie uzasadnia zwiększania stopnia trendu (ryzyko przeuczenia modelu) 
+
+\newpage
+
+**Porównanie dopasowania różnych modeli parametrycznych dla trendu (wielomiany różnych stopni)**
+
+```{r}
+fit.tslm.0 <- fitted(tslm0)
+fit.tslm.1 <- fitted(tslm1)
+fit.tslm.2 <- fitted(tslm2)
+fit.tslm.3 <- fitted(tslm3)
+```
+
+```{r, echo=FALSE}
+autoplot(cbind(dane, fit.tslm.0, fit.tslm.1, fit.tslm.2, fit.tslm.3), lwd=1, ylab = "",
+         main ="Wykres dopasowania różnych modeli parametrycznych dla trendu do oryginalnych danych" )
+```
+
+**Wniosek:** Model uwzględniający trend sześcienny minimalnie lepiej przybliża oryginalne dane,
+niż model z trendem kwadratowym, jednak ta różnica jest znikoma. Modele z trendem liniowym wypadły zdecydowanie gorzej, szczególnie widać, że uwględnienie sezonowości jest konieczne.
+
+\newpage
+
+## Dekompozycje STL oparta na metodzie loess
+
+Dwa główne parametry algorytmu STL to `t.window` i `s.window`, które
+kontrolują szybkość z jaką zmieniają się składowe trendu i sezonowość:
+
+* `t.window` – oznacza liczbę kolejnych obserwacji, które zostaną
+użyte podczas estymacji trendu,
+* `s.window` – to liczba kolejnych lat, które będą wykorzystane
+do oszacowania poszczególnych wartości składnika sezonowego.
+
+**Model STL1: s.window = "periodic", t.window - domyślne**
+
+`s.window = "periodic"` - składnik sezonowy jest identyczny w kolejnych latach
+
+```{r}
+stl.1 <- stl(dane, s.window="periodic")
+fit.stl.1 <- trendcycle(stl.1) + seasonal(stl.1)
+stl.1.trend <- trendcycle(stl.1)
+stl.1.sezonowosc <- seasonal(stl.1)
+stl.1.reszty <- remainder(stl.1)
+STL1<- cbind(stl.1.trend, stl.1.sezonowosc, stl.1.reszty)
+
+```
+
+
+```{r, echo=FALSE, fig.height=6}
+autoplot(STL1, main = "Dekompozycja STL - wykres składowych", facet=TRUE)
+```
+**Wniosek:** Dostajemy stały wzorzec wahań sezonowych w kolejnych latach, czyli 
+sezonowość jest funkcją okresową o okresie 12 (wynik podobny jak dla funkcji `decompose()`)
+
+\newpage
+
+**Model STL2: s.window = 7, t.window - domyślne**
+
+```{r}
+stl.2 <- stl(dane, s.window=7)
+fit.stl.2 <- trendcycle(stl.2) + seasonal(stl.2)
+```
+
+**Model STL3: s.window=13, t.window - domyślne**
+
+```{r}
+stl.3 <- stl(dane, s.window=13)
+fit.stl.3 <- trendcycle(stl.3) + seasonal(stl.3)
+```
+
+**Model STL4: s.window=13, t.window=7**
+
+```{r}
+stl.4 <- stl(dane, s.window=13, t.window=7)
+fit.stl.4 <- trendcycle(stl.4) + seasonal(stl.4)
+```
+
+**Porównanie dopasowań dla różnych dekompozycji STL**
+
+```{r, echo=FALSE}
+fit.STL<- cbind(dane, fit.stl.1, fit.stl.4, fit.stl.2, fit.stl.3) 
+autoplot(fit.STL, lwd=0.6, main = "Wpływ parametrów wygładzajacych na wyniki", ylab="", size = 0.6)
+```
+
+**Wniosek:** Wraz z czasem widać, że model 2. najlepiej przybliza oryginalne dane.
+
+**Porównanie wykresów części sezonowej dla różnych dekompozycji STL**
+
+```{r}
+stl.1.sezon <- ts(seasonal(stl.1))
+stl.2.sezon <- ts(seasonal(stl.2))
+stl.3.sezon <- ts(seasonal(stl.3))
+stl.4.sezon <- ts(seasonal(stl.4))
+```
+
+
+```{r, echo=FALSE}
+autoplot(cbind(stl.1.sezon, stl.2.sezon, stl.3.sezon, stl.4.sezon),
+         facet=TRUE, lwd=1,
+         main="Część sezonowa dla różnych dekompozycji STL",
+         ylab="")
+
+```
+
+**Wniosek**: Zmniejszenie `s.window` w dekompozycji STL pozwoliło jeszcze lepiej uchwycić multiplikatywność sezonowości. 
+
+\newpage
+
+# Wpływ transformacji Boxa–Coxa na jakość dopasowania modelu dekompozycji
+
+**Dekompozycja addytywna z i bez transformacji Boxa-Coxa ($\lambda\=0$)**
+
+
+```{r}
+dane.lambda.0 <- BoxCox(dane, lambda=0)
+dekomp.add.lambda.0 <- decompose(dane.lambda.0)
+fit.dekomp.add.lambda.0 <- dekomp.add.lambda.0$trend + dekomp.add.lambda.0$seasonal
+fit.dekomp.add.lambda.0 <- InvBoxCox(fit.dekomp.add.lambda.0, lambda=0)
+```
+
+```{r, echo=FALSE}
+autoplot(cbind(dane,
+               fit.dekomp.add,
+               fit.dekomp.add.lambda.0),
+         lwd=1, ylab="",
+         main="Dopasowanie addytywne z i bez transformacji Boxa-Coxa do oryginalnych danych")
+```
+
+**Wniosek:** Transformacja Boxa-Coxa z $\lambda\ = 0$ poprawiła dopasowanie 
+względem dekompozycji addytywnej `decompose()`.
+
+\newpage
+
+**Porównanie dekompozycji: multiplikatywna vs addytywna + transformacja Boxa-Coxa ($\lambda\ = 0$)**
+
+
+```{r, echo=FALSE}
+autoplot(cbind(fit.dekomp.mul, fit.dekomp.add.lambda.0), ylab = "", main ="Porównanie dekompozycji: multiplikatywna vs addytywna + transformacja Boxa-Coxa")
+```
+
+**Wniosek:** Dekompozycja multiplikatywna daje takie same rezultaty, jak wykonanie (w tej kolejności):
+
+* transformacji Boxa-Coxa dla $\lambda\ = 0$,
+* dekompozycji addytywnej, 
+* odwrotnej transformacji Boxa-Coxa dla $\lambda\ = 0$.
+
+Wynika to oczywiście z tego, że dla $\lambda\ = 0$ transformacja Boxa-Coxa to logarytmizowanie danych,
+a z własnośći loagrytmu $$\ln(T_t \cdot S_t) = \ln(T_t) + \ln(S_t)$$
+
+\newpage
+
+**Dekompozycja oparta na modelu regresji (z i bez transf. Boxa-Coxa ($\lambda\ = 0$))**
+
+```{r, warning=FALSE}
+tslm0.lambda.0 <- tslm(dane ~ trend, lambda=0)
+tslm1.lambda.0 <- tslm(dane ~ season + trend, lambda=0)
+tslm2.lambda.0 <- tslm(dane ~ season + trend + I(trend^2), lambda=0)
+tslm3.lambda.0 <- tslm(dane ~ season + trend + I(trend^2) + I(trend^3), lambda=0)
+fit.tslm.0.lambda.0 <- fitted(tslm0.lambda.0)
+fit.tslm.1.lambda.0 <- fitted(tslm1.lambda.0)
+fit.tslm.2.lambda.0 <- fitted(tslm2.lambda.0)
+fit.tslm.3.lambda.0 <- fitted(tslm3.lambda.0)
+```
+
+
+```{r, warning=FALSE, echo=FALSE}
+library(patchwork)
+
+wykres1<- autoplot(cbind(
+  dane,
+  fit.tslm.0.lambda.0,
+  fit.tslm.1.lambda.0,
+  fit.tslm.2.lambda.0,
+  fit.tslm.3.lambda.0
+)) +
+  labs(title = "Z Box-Cox", y = "")
+
+wykres2<- autoplot(cbind(dane, fit.tslm.0, fit.tslm.1, fit.tslm.2, fit.tslm.3)) +
+  labs(title = "Bez Box-Cox", y = "")
+
+wykresy <- wykres1 | wykres2
+
+wykresy + plot_layout(guides = "collect") &
+  theme(
+    legend.position = "bottom",
+    legend.direction = "vertical",
+    legend.text = element_text(size = 8),
+    legend.title = element_text(size = 10)
+  )
+```
+
+**Wnioski:**
+
+* Dla `tslm0` vs `tlsm0 + Box-Cox` - dopasowanie jest porównywalnie złe, 
+brak uwzględnienia sezonowości w modelu regresji jest mocno widoczny  w obu modelach
+
+* Dla pozostałych modeli - dopasowanie jest lepsze, jeśli zastosujemy transformację
+ 
+ 
+**Dekompozycje STL oparta na metodzie loess (z i bez transformacji Boxa-Coxa ($\lambda\ = 0$))**
+
+```{r}
+stl.1.lambda.0 <- stl(dane.lambda.0, s.window='periodic')
+stl.2.lambda.0 <- stl(dane.lambda.0, s.window=7)
+stl.3.lambda.0 <- stl(dane.lambda.0, s.window=13)
+stl.4.lambda.0 <- stl(dane.lambda.0, s.window=13, t.window=7)
+
+fit.stl.1.lambda.0 <- trendcycle(stl.1.lambda.0) + seasonal(stl.1.lambda.0)
+fit.stl.2.lambda.0 <- trendcycle(stl.2.lambda.0) + seasonal(stl.2.lambda.0)
+fit.stl.3.lambda.0 <- trendcycle(stl.3.lambda.0) + seasonal(stl.3.lambda.0)
+fit.stl.4.lambda.0 <- trendcycle(stl.4.lambda.0) + seasonal(stl.4.lambda.0)
+
+fit.stl.1.lambda.0 <- InvBoxCox(fit.stl.1.lambda.0,lambda=0)
+fit.stl.2.lambda.0 <- InvBoxCox(fit.stl.2.lambda.0,lambda=0)
+fit.stl.3.lambda.0 <- InvBoxCox(fit.stl.3.lambda.0,lambda=0)
+fit.stl.4.lambda.0 <- InvBoxCox(fit.stl.4.lambda.0,lambda=0)
+```
+ 
+**Porównanie dopasowań z domyślną dekompozycją STL** 
+
+```{r, echo=FALSE, fig.height=6}
+autoplot(cbind(dane,
+               fit.stl.1.lambda.0,
+               fit.stl.1),
+         lwd=1, ylab="",
+         main="Dekompozycja STL1: s.window = periodic,t.window = domyslne, z i bez transformacji Boxa-Coxa")
+
+autoplot(cbind(dane,
+               fit.stl.2.lambda.0,
+               fit.stl.2),
+         lwd=1, ylab="",
+         main="Dekompozycja STL2: s.window = 7, t.window = domyslne, z i bez transformacji Boxa-Coxa")
+
+autoplot(cbind(dane, fit.stl.3.lambda.0,
+               fit.stl.3
+               ),
+         lwd=1, ylab="",
+         main="Dekompozycja STL3: s.window = 13, t.window = domyslne, z i bez transformacji Boxa-Coxa")
+
+autoplot(cbind(dane,
+               fit.stl.4.lambda.0,
+               fit.stl.4),
+         lwd=1, ylab="",
+         main="Dekompozycja STL4: s.window = 13, t.window = 7, z i bez transformacji Boxa-Coxa")
+```
+
+**Wniosek:** Transformacja Boxa-Coxa z $\lambda\ = 0$ poprawiła dopasowanie w
+przypadku każdego modelu metody dekompozycji STL.
+
+\newpage
+
+# Porównanie wykorzystanych metod dekompozycji z różnicowaniem danych
+
+
+**Szereg reszt po różnicowaniu pierwszego rzędu i sezonowym (lag = 12)**
+```{r}
+dane.diff.1 <- diff(dane, lag=1)
+dane.diff.1.12 <- diff(dane.diff.1, lag=12)
+```
+
+
+```{r, echo=FALSE}
+ggtsdisplay(dane.diff.1.12)
+```
+
+**Wnioski:**
+
+* W otrzymanym szeregu reszt nie widać trendu
+* Reszty nie są białym szumem (za dużo wartości poza przedziałem ufności)
+* Brak jednorodności wariancji (wyraźnie wieksza na początku i końcu niż w środku
+badanego okresu), więc nie ma stacjonarności
+
+\newpage
+
+**Analiza wykresu reszt z dekompozycji multiplikatywnej**
+
+```{r, echo=FALSE ,warning=FALSE}
+ggtsdisplay(dekomp.mul.reszty)
+```
+
+**Wnioski:**
+
+* W otrzymanym szeregu reszt nie widać trendu
+* Brak jednorodności wariancji (wyraźnie wieksza na początku i końcu niż w środku
+badanego okresu), więc nie ma stacjonarności
+
+\newpage
+
+**Analiza wykresu reszt z dekompozycji addytywnej + Box-Cox ($\lambda\ = 0$)**
+
+```{r, echo=FALSE,warning=FALSE}
+ggtsdisplay(dekomp.add.lambda.0$random)
+```
+
+**Wnioski:**
+
+* Analogiczne jak dla dekompozycji multiplikatywnej
+
+\newpage
+
+**Analiza wykresu reszt z dekompozycji opartej o model regresji (trend sześcienny) +Box-Cox($\lambda\ = 0$)**
+
+```{r,echo=FALSE,warning=FALSE}
+ggtsdisplay(residuals(tslm3.lambda.0))
+```
+
+**Wnioski:**
+
+* Widać pozostałości po sezonowości w szeregu reszt
+* Reszty nie są białym szumem (za dużo wartości poza przedziałem ufności)
+
+\newpage
+
+**Analiza wykresu reszt z dekompozycji STL + Box-Cox ($\lambda\ = 0$)**
+
+```{r,echo=FALSE,warning=FALSE}
+ggtsdisplay(remainder(stl.4.lambda.0))
+```
+
+**Wnioski:**
+
+* Widać pozostałości po sezonowości w szeregu reszt
+* Reszty nie są białym szumem (za dużo wartości poza przedziałem ufności)
+* Brak stacjonarności
+
+\newpage
+
+# Podsumowanie
+
+* Analiza szeregu `a10` wskazała na niestacjonarność danych.
+
+* Dekompozycja multiplikatywna radziła sobie wyraźnie lepiej niż addytywna.
+Znacznie trafniej odwzorowała zmieniającą się amplitudę sezonowości.
+
+* Regresyjne modele trendu i sezonowości również wykazały różnice jakości dopasowania.
+Trend liniowy był zdecydowanie niewystarczający, a dopiero modele z sezonowością oraz trendem nieliniowym (kwadratowym lub sześciennym) osiągnęły wysoki poziom dopasowania. Jednak dalsze zwiększanie stopnia trendu dawało tylko minimalne korzyści.
+
+* Transformacja Boxa–Coxa ($\lambda\ = 0$) poprawiła dopasowanie modeli.
+
+* Żadna z metod nie wygenerowała białego szumu.
+
+
+
+
+
+
+
+
+

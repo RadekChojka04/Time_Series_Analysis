@@ -1,0 +1,564 @@
+---
+title: "Sprawozdanie 2"
+author: "Radosław Chojka"
+date: "`r Sys.Date()`"
+header-includes:
+   - \usepackage{longtable}
+   - \usepackage{booktabs}
+   - \usepackage{graphicx}
+   - \usepackage{float}
+   - \usepackage{polyglossia}
+   - \setdefaultlanguage{polish}
+   - \renewcommand{\contentsname}{Spis treści}
+   - \usepackage{placeins}
+   - \renewcommand{\arraystretch}{1.1}
+   - \usepackage{xcolor}
+output: 
+  bookdown::pdf_document2:
+    toc: true
+    fig_caption: yes
+    fig_width: 6
+    fig_height: 5
+    number_sections: true
+    latex_engine: xelatex
+    keep_tex: true
+    dev: "cairo_pdf"
+fontsize: 12pt 
+lang: "pl"
+subtitle: Analiza Szeregów Czasowych
+---
+
+```{r setup, include=FALSE, cache = TRUE, warning = FALSE, message=FALSE, echo= FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+knitr::opts_chunk$set(warning = FALSE, message = FALSE) 
+knitr::opts_chunk$set(fig.pos = "H", out.extra = "", fig.align = "center")
+knitr::opts_chunk$set(dev = "CairoPDF") 
+library(arules)
+library(dplyr)
+library(knitr)
+library(ipred)
+library(forecast)
+library(fpp2)
+library(ggplot2)
+
+options(encoding = "UTF-8")
+```
+
+\newpage
+
+
+# Wprowadzenie
+
+Głównym celem zadania jest porównanie dokładności prognoz skonstruowanych na bazie
+modeli (S)ARIMA, modeli dekompozycji oraz algorytmów wygładzania wykładniczego
+dla danych `euretail` (pakiet `fpp2`) zawieraj¡cych kwartalne wartości indeksu handlu
+detalicznego (ang. *retail trade index*) dla strefy euro.
+
+**Wykres danych** `euretail`:
+
+```{r, echo=FALSE, warning = FALSE, message=FALSE, fig.cap= "Dane `euretail`"}
+
+library(forecast)
+library(fpp2)
+library(ggplot2)
+data(euretail)
+autoplot(euretail)
+
+```
+
+
+# Podział na część uczącą i testową
+
+* zbiór uczący: od 1. kwartału 1996r. do 2. kwartału 2009r.
+* zbiór testowy: od 3. kwartału 2009r. do 4. kwartału 2011r.
+
+```{r}
+
+euretail.learn <- window(euretail, end=c(2009,2))
+euretail.test <- window(euretail, start=c(2009,3))
+h <- length(euretail.test) # horyzont prognoz
+```
+
+# Dopasowanie odpowiednich modeli do danych
+
+```{r, echo=FALSE, eval = FALSE}
+
+autoplot(euretail.learn)
+autoplot(euretail.test)
+
+# sugerowane wartości lambdy dla transformacji Boxa-Coxa
+BoxCox.lambda(euretail.learn, "loglik") #2
+
+euretail.learn.bc <- BoxCox(euretail.learn, lambda=2)
+autoplot(euretail.learn.bc) ##w porównaniu z wczesniejszym wykresem widać, że transformacja Boxa-Coxa nie jest konieczna
+```
+**Brak konieczności zastosowania transformacji Boxa-Coxa**
+
+**Sugerowane wartości różnicowań:**
+
+* 2-krotne różnicowanie z opóźnieniem 1
+* 1-krotne różnicowanie sezonowe (kwartalne - z opóźnieniem 4)
+
+```{r, eval = FALSE, echo=FALSE}
+ndiffs(euretail.learn)  ## 2
+nsdiffs(euretail.learn) ## 1
+```
+
+
+```{r, echo=FALSE}
+euretail.learn.4 <- diff(euretail.learn, lag=4)
+euretail.learn.4.1 <- diff(euretail.learn.4, lag=1)
+euretail.learn.4.1.1 <- diff(euretail.learn.4.1, lag=1)
+```
+
+## Identyfikacja modeli AR(p) oraz MA(q) oraz ARIMA
+
+```{r, fig.cap= "Wykresy ACF, PACF danych uczących po różnicowaniach", echo=FALSE, fig.height=6}
+ggtsdisplay(euretail.learn.4.1.1)
+```
+
+```{r, echo=FALSE, eval=FALSE}
+mean(euretail.learn.4.1.1) ##średnia niezerowa
+
+###AR(4), ponieważ najdalej w 4. wartość istotnie jest poza przedziałem ufności na wykresie PACF, analogicznie MA(9) tylko na wykresie ACF
+```
+
+\newpage
+
+Na podstawie PACF oraz ACF, modele to odpowiednio AR(4) oraz MA(9), średnia jest niezerowa, ale nie
+ma potrzeby tworzenia modeli uwzględniających dryf, ponieważ różnicowaliśmy dwukrotnie.
+
+```{r}
+model.ar <- Arima(euretail.learn,
+                  order=c(4,2,0),
+                  seasonal=c(0,1,0)) ## AR(4) 
+
+model.ma <- Arima(euretail.learn,
+                  order=c(0,2,9),
+                  seasonal=c(0,1,0)) ## MA(9) 
+```
+
+
+```{r, echo=FALSE, eval=FALSE}
+
+model.ar.dryf <- Arima(euretail.learn,
+                  order=c(4,2,0),
+                  seasonal=c(0,1,0),
+                  include.drift = TRUE) ## AR(4) z dryfem
+
+model.ma.dryf <- Arima(euretail.learn,
+                  order=c(0,2,9),
+                  seasonal=c(0,1,0),
+                  include.drift = TRUE) ## MA(9) z dryfem
+
+model.ar$sigma2
+model.ar.dryf$sigma2 ###takie same wartości co sie zgadza z teorią
+
+model.ma$sigma2
+model.ma.dryf$sigma2 ###takie same wartości co sie zgadza z teorią
+
+```
+
+Dodatkowo tworzę modele automatyczne, optymalizujące *AICC* albo *BIC* (otrzymaliśmy różne modele)
+
+```{r}
+model.auto1 <- auto.arima(euretail.learn,
+                         stepwise=FALSE,
+                    approximation=FALSE, ic="aicc") # ARIMA(0,1,3)(0,1,1)[4] 
+model.auto2 <- auto.arima(euretail.learn,     
+                         stepwise=FALSE,
+                    approximation=FALSE, ic="bic") ##ARIMA(1,1,0)(0,1,1)[4]
+
+```
+
+## Analiza istotności współczynników
+
+* **Analiza istotności współczynników dla modelu AR(4):**
+
+```{r, eval=FALSE, echo=FALSE}
+lmtest::coeftest(model.ar)
+```
+
+
+```{r}
+# Zostawiamy tylko współczynniki istotne: 1,4
+ar.fixed <- numeric(4)
+ar.fixed[1] <- NA
+ar.fixed[4] <- NA
+
+model.ar.zeros <- Arima(euretail.learn, order=c(4,2,0), seasonal=c(0,1,0), 
+                        fixed=ar.fixed)
+```
+
+
+```{r}
+model.ar.zeros$sigma2
+```
+
+
+```{r}
+model.ar$sigma2
+```
+
+Mamy zmniejszenie się wariancji oraz mniej współczynników, także pozytywna zmiana.
+
+\newpage
+
+* **Analiza istotności współczynników dla modelu MA(9):**
+
+```{r, eval=FALSE, echo=FALSE}
+lmtest::coeftest(model.ma)
+```
+
+
+```{r}
+# Zostawiamy tylko współczynniki istotne: 1,4,5
+ma.fixed <- numeric(9)
+ma.fixed[1] <- NA
+ma.fixed[4] <- NA
+ma.fixed[5] <- NA
+
+model.ma.zeros <- Arima(euretail.learn, order=c(0,2,9), seasonal=c(0,1,0), 
+                        fixed=ma.fixed)
+```
+
+
+```{r}
+model.ma.zeros$sigma2
+```
+
+
+```{r}
+model.ma$sigma2
+```
+
+Ponownie widzimy zmniejszenie się wariancji oraz mniej współczynników, także znowu
+zmiana na plus. (zasadniczo z modelu MA(9) stworzliśmy model MA(5) z tylko istotnymi współczynnikami)
+
+
+```{r, echo=FALSE}
+##Trend liniowy
+model.tslm.0 <- tslm(euretail.learn ~ trend)
+##Trend liniowy + sezonowość
+`model.tslm.1` <- tslm(euretail.learn ~ season + trend)
+##Trend kwadratowy + sezonowość
+model.tslm.2 <- tslm(euretail.learn ~ season + trend + I(trend^2)) 
+##Trend czwartego stopnia + sezonowość
+model.tslm.3 <- tslm(euretail.learn ~ season + trend + I(trend^2) + I(trend^3) + I(trend^4))
+
+```
+
+
+```{r, echo=FALSE}
+# proste wygładzanie wykładnicze (algorytm SES) 
+model.ses <- ses(euretail.learn, h=h, initial="simple", level= 95)
+
+# modele z algorytmu Holta 
+model.holt <- holt(euretail.learn, h=h)
+model.holt.damped <- holt(euretail.learn, h=h, damped=TRUE)
+
+# modele z algorytmu Holta-Wintersa
+model.hw.add <- hw(euretail.learn, seasonal="additive", level = 95, h=h)
+model.hw.mult <- hw(euretail.learn, seasonal="multiplicative", level = 95, h=h)
+
+# model ETS (automatyczny)
+model.ets <- ets(euretail.learn)
+```
+
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# 1.1
+forecast.model.ar.zeros <- forecast::forecast(model.ar.zeros, h=h, level = 95)
+# 1.2
+forecast.model.ma.zeros <- forecast::forecast(model.ma.zeros, h=h, level = 95)
+# 1.3
+forecast.model.auto1 <- forecast::forecast(model.auto1, h=h, level = 95)
+# 1.4
+forecast.model.auto2 <- forecast::forecast(model.auto2, h=h, level = 95)
+```
+
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# 2.1
+forecast.model.tslm0 <- forecast::forecast(model.tslm.0, h=h, level = 95)
+# 2.2
+forecast.model.tslm1 <- forecast::forecast(model.tslm.1, h=h, level = 95)
+# 2.3
+forecast.model.tslm2 <- forecast::forecast(model.tslm.2, h=h, level = 95)
+# 2.4 
+forecast.model.tslm3 <- forecast::forecast(model.tslm.3, h=h, level = 95)
+```
+
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# 3.1
+forecast.model.ses <- forecast::forecast(model.ses, h=h)
+# 3.2
+forecast.model.holt <- forecast::forecast(model.holt, h=h)
+# 3.3
+forecast.model.holt.damped <- forecast::forecast(model.holt.damped)
+# 3.4
+forecast.model.hw.add <- forecast::forecast(model.hw.add, level= 95)
+#3.5
+forecast.model.hw.mult <- forecast::forecast(model.hw.mult, level= 95)
+# 3.6
+forecast.model.ets <- forecast::forecast(model.ets, h=h, level= 95)
+```
+
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+# 4.1
+forecast.mean <- meanf(x=euretail.learn, h=h, level = 95)
+# 4.2
+forecast.naive <- naive(x=euretail.learn, h=h, level = 95)
+# 4.3
+forecast.snaive <- snaive(x=euretail.learn, h=h)
+# 4.4
+forecast.rwf <- rwf(x=euretail.learn, h=h, drift=TRUE)
+
+```
+\newpage
+
+# Prognozy dla zbioru testowego
+
+Prezentowane na wykresach obszary zacienione odpowiadają przedziałom ufności na poziomie 95%
+
+## Modele ARIMA
+
+* `model.ar.zeros` - model $AR(4)$ z tylko istotnymi współczynnikami
+* `model.ma.zeros` - model $MA(9)$ z tylko istotnymi współczynnikami
+* `model.auto1` - model automatyczny (*AICC*) $ARIMA(0,1,3)(0,1,1)_{4}$
+* `model.auto2` - model automatyczny (*BIC*) $ARIMA(1,1,0)(0,1,1)_{4}$
+
+```{r, echo=FALSE, fig.cap="Prognozy modeli ARIMA", warning=FALSE, message=FALSE, fig.pos="H", fig.width=9, fig.height=8}
+library(patchwork)
+
+p11 <- autoplot(forecast.model.ar.zeros, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.ar.zeros")
+
+p12 <- autoplot(forecast.model.ma.zeros, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.ma.zeros")
+
+p13 <- autoplot(forecast.model.auto1, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.auto1")
+
+
+p14 <- autoplot(forecast.model.auto2, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.auto2")
+
+
+(p11 + p12) / (p13 + p14)
+```
+
+Widać przewagę metod automatycznych - lepsza prognoza oraz mniej konserwatywne
+przedziały ufności (`model.auto1.` zdaje się wypadać najlepiej).
+
+\newpage
+
+## Modele dekompozycji
+
+* `model.tslm1` - model dekompozycji (trend liniowy + sezonowość)
+* `model.tslm3` - model dekompozycji (trend czwartego stopnia + sezonowość)
+
+```{r, echo=FALSE, fig.cap="Prognozy wybranych modeli dekompozycji", warning=FALSE, message=FALSE, fig.width=9, fig.height=8}
+
+p22 <- autoplot(forecast.model.tslm1, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.tslm1")
+
+p24 <- autoplot(forecast.model.tslm3, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.tslm3")
+
+
+(p22 + p24)
+
+```
+Obydwie prognozy są niskiej jakości, co prawda dane testowe mieszczą się w przedziale ufności modelu `tslm3`, jednak jest to spowodowane tym, że jest on dosyć szeroki.
+
+\newpage
+
+## Modele algorytmów wygładzania wykładniczego (modele ETS)
+
+* `model.ses` - model z algorytmu prostego wygładzania wykładniczego
+* `model.holt` - model z algorytmu Holta (bez tłumienia)
+* `model.holt.damped` - model z algorytmu Holta (z tłumieniem)
+* `model.hw.add` - model z algorytmu Holta-Wintersa (addytywny)
+* `model.hw.mult` - model z algorytmu Holta-Wintersa (multiplikatywny)
+* `model.ets` - model ETS (automatyczny)
+
+```{r, echo=FALSE, fig.cap="Prognozy wybranych modeli algorytmów wygładzania wykładniczego", warning=FALSE, message=FALSE, fig.width=9, fig.height=8}
+p31 <- autoplot(forecast.model.ses, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.ses")
+
+p34 <- autoplot(forecast.model.hw.add, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.hw.add")
+
+p35 <- autoplot(forecast.model.hw.mult, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.hw.mult")
+
+p36 <- autoplot(forecast.model.ets, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.ets")
+
+p32 <- autoplot(forecast.model.holt, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.holt")
+
+p33 <- autoplot(forecast.model.holt.damped, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "model.holt.damped")
+
+(p31 + p34) / (p35 + p36) / (p32 + p33)
+```
+
+Prognozy modeli algorytmów wygładzania wykładniczego, wydają się być lepsze (szczególnie względem modeli dekompozycji), w kazdym modelu rzeczywiste dane mieszczą się w przedziałach ufności, choć delikatnie za mocno uwzględniają spadkowy trend. Zdecydowanie najlepiej wypadły modele z algorytmu Holta (z i bez tłumienia).
+
+## Wybrane metody referencyjne
+
+* prognoza oparta na średniej
+* standardowa metoda naiwna
+
+```{r, echo=FALSE, fig.cap="Wybrane metody referencyjne", warning=FALSE, message=FALSE, fig.width=9, fig.height=8}
+
+p41 <- autoplot(forecast.mean, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "Prognoza oparta na średniej")
+
+p42 <- autoplot(forecast.naive, linewidth = 1.2) + 
+      autolayer(euretail.test, linewidth = 1.2) + 
+      coord_cartesian(xlim = c(2009.5, 2011.75))+
+      labs(title = "Standardowa metoda naiwna")
+
+
+(p41 + p42)
+```
+
+Standardowa metoda naiwna, oparta na ostatniej wartości, wypada dosyć kiepsko, ponieważ kompletnie nie uwględnia trendu danych testowych. Prognoza oparta na średniej, mimo nieuwzględnienia trendu, daje (dosyć przypadkowo) wartości zbliżone do danych rzeczywistych, choć ma też bardzo konserwatywne przedziały ufności. Na pewno będzie pozornie lepsza na zbiorze testowym niż niejedna bardziej zaawansowana metoda.
+
+\newpage
+
+# Porównanie najciekawszych prognoz na podstawie wybranych miar oceny dokładności
+
+
+```{r, echo=FALSE, eval=FALSE}
+# 1.1
+accuracy(forecast.model.ar.zeros, euretail.test)
+# 1.2
+accuracy(forecast.model.ma.zeros, euretail.test)
+# 1.3
+accuracy(forecast.model.auto1, euretail.test)
+# 1.4
+accuracy(forecast.model.auto2, euretail.test)
+
+# 2.1
+accuracy(forecast.model.tslm0, euretail.test)
+# 2.2
+accuracy(forecast.model.tslm1, euretail.test)
+# 2.3
+accuracy(forecast.model.tslm2, euretail.test)
+# 2.4
+accuracy(forecast.model.tslm3, euretail.test)
+
+# 3.1
+accuracy(forecast.model.ses, euretail.test)
+# 3.2
+accuracy(forecast.model.holt, euretail.test)
+accuracy(forecast.model.holt.damped, euretail.test)
+# 3.3
+accuracy(forecast.model.hw.add, euretail.test)
+accuracy(forecast.model.hw.mult, euretail.test)
+# 3.4
+accuracy(forecast.model.ets, euretail.test)
+
+# 4.1
+accuracy(forecast.mean, euretail.test)
+# 4.2
+accuracy(forecast.naive, euretail.test)
+# 4.3
+accuracy(forecast.snaive, euretail.test)
+# 4.4
+accuracy(forecast.rwf, euretail.test)
+```
+
+Skorzystamy z dwóch miar oceny dokładności:
+
+$$RMSE = \sqrt{\frac{1}{N} \sum_{i=1}^{N} (X_i - F_i)^2},$$
+
+$$MAPE = \frac{1}{N} \sum_{i=1}^{N} \left| \frac{X_i - F_i}{X_i} \right| \ 100\%,$$
+gdzie:
+
+* $N$ – liczba obserwacji w zbiorze,
+* $X_i$ – wartość rzeczywista zmiennej w momencie $i$,
+* $F_i$ – wartość prognozowana zmiennej w momencie $i$.
+
+Możemy skorzystać z MAPE, bo w analizowanym szeregu nie mamy zer lub wartości bliskich zeru.
+
+```{r, echo=FALSE, warning=FALSE, message=FALSE}
+library(knitr)
+library(dplyr)
+library(kableExtra)
+
+modele_lista <- list(
+  "ARIMA(0,1,3)(0,1,1)[4] - automatyczny" = forecast.model.auto1,
+  "Dekompozycja - trend 4. st. + sezonowość" = forecast.model.tslm3,
+  "Holt - bez tłumienia" = forecast.model.holt,
+  "Holt - z tłumieniem" = forecast.model.holt.damped,
+  "Metoda referencyjna - średnia" = forecast.mean
+)
+
+tabela <- do.call(rbind, lapply(names(modele_lista), function(nazwa) {
+  acc <- accuracy(modele_lista[[nazwa]], euretail.test)
+  
+  df <- as.data.frame(acc[, c("RMSE", "MAPE")])
+  
+  rownames(df) <- c(paste0(nazwa, " (treningowy)"), 
+                    paste0(nazwa, " (testowy)"))
+  return(df)
+}))
+
+kable(tabela, 
+      format = "latex",
+      digits = 3, 
+      booktabs = TRUE,
+      col.names = c("RMSE", "MAPE"),
+      caption = "Błędy prognoz: porównanie zbiorów treningowych i testowych") %>%
+  kable_styling(latex_options = c("hold_position", "striped"))
+```
+**Wnioski:**
+
+* W przypadku modelu opartego na dekompozycji widzimy spory overfitting (w przypadku modelu ARIMA również choć wyraźnie mniejszy).
+* Tak, jak wspomniałem wcześniej, dobry wynik na zbiorze testowym metody referencyjnej
+opartej na średniej był przypadkowy i duża wartość błędu na zbiorze uczącym to zweryfikowała.
+* Modele oparte na algorytmie Holta dały zdecydowanie najlepsze wyniki, model z tłumieniem
+dał nie tylko najniższy błąd na zbiorze testowym spośród analizowanych modeli, ale również wykazał niższy
+błąd na zbiorze testowym niż uczącym, co jest bardzo porządane.
+
+# Podsumowanie
+
+Znaczna część analizowanych modeli wypadła gorzej od wybranej metody referencyjnej (opartej na średniej).
+W modelach ARIMA lepsze prognozy dały modele automatyczne (szczególnie najlepiej wypadł model optymalizujący *AICC*), niż modele tworzone samodzielnie w oparciu o wizualną ocenę ACF i PACF (warto jednak wspomnieć, że uproszczenie tych modeli o współczynniki nieistotne było korzystne).
+Modele oparte o dekompozycje dały bardzo niezadowalające wyniki, bardzo duży wpływ miała
+na to specyfika szeregu (najpierw trend rosnący, później bardziej spadkowy) przez co te modele (np. trend 4. stopnia), mimo pozornego dobrego dopasowania do danych uczących, fatalnie odwzorowywały dane testowe.
+Z wszystkich grup modeli najlepiej wypadły modele algorytmów wygładzania wykładniczego, które szczególnie wizualnie dawały lepsze prognozy niż pozostałe modele. Dla tego szeregu najbardziej optymalnym modelem okazał się model oparty o metodę Holta z tłumieniem trendu, co dla charakterystyki badanego szeregu (zmiana trendu)
+jest dosyć sensownym wyborem.
